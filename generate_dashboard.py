@@ -63,34 +63,27 @@ df = fetch_fred_data(SERIES_MAP, start_date, end_date)
 # ==========================================
 # 2. 數據清洗與衍生指標計算
 # ==========================================
-# (A) 日頻率基準表（以 SP500 交易日對齊，避免前視偏差）
 daily_cols = ["Fed_Total_Assets_M", "TGA_Balance_M", "ON_RRP_B", "SP500", "HY_OAS", "Spread_10Y2Y"]
 df_daily = df[daily_cols].dropna(subset=["SP500"]).ffill()
 
-# 計算美股淨流動性（統一換算為十億美元 Billions USD）
 df_daily["Net_Liquidity_B"] = (
     (df_daily["Fed_Total_Assets_M"] / 1000.0)
     - (df_daily["TGA_Balance_M"] / 1000.0)
     - df_daily["ON_RRP_B"]
 )
-# 計算淨流動性 4 週（約 20 個交易日）變動量
 df_daily["Net_Liq_4W_Change_B"] = df_daily["Net_Liquidity_B"].diff(20)
 df_daily = df_daily.dropna(subset=["Net_Liquidity_B"])
 
-# (B) 月頻率獨立計算（避免在日頻率表上誤算 12 個交易日）
 df_monthly = df[["Core_PCE_Index", "Unemployment_Rate", "Sahm_Rule"]].dropna(how="all").copy()
 df_monthly["Core_PCE_YoY_%"] = df_monthly["Core_PCE_Index"].pct_change(periods=12) * 100
 
-# 保留完整的最新月度指標（各指標公布時間略有先後，分別取最新非空值）
 latest_pce_series = df_monthly["Core_PCE_YoY_%"].dropna()
 latest_unrate_series = df_monthly["Unemployment_Rate"].dropna()
 latest_sahm_series = df_monthly["Sahm_Rule"].dropna()
 
-# 裁切月頻率圖表起點與日頻率主圖對齊
 chart_start = df_daily.index.min()
 df_monthly_plot = df_monthly[df_monthly.index >= chart_start].dropna(subset=["Core_PCE_YoY_%"])
 
-# 提取圖表可視範圍內的 NBER 衰退區間
 recession_periods = extract_recession_periods(df["US_Recession"])
 recession_periods = [(s, e) for s, e in recession_periods if e >= chart_start]
 
@@ -114,7 +107,6 @@ def evaluate_status_cards() -> list[dict]:
     """依據總經閾值判定各項指標燈號（green / yellow / red）"""
     cards = []
 
-    # 卡片 1：美股淨流動性（看 4 週動能變化）
     if latest_liq_4w >= 50:
         liq_status, liq_badge = "green", "流動性擴張"
     elif latest_liq_4w > -100:
@@ -129,7 +121,6 @@ def evaluate_status_cards() -> list[dict]:
         "badge": liq_badge
     })
 
-    # 卡片 2：高收益債信用利差（HY OAS）
     if latest_hy < 4.0:
         hy_status, hy_badge = "green", "信用寬鬆"
     elif latest_hy < 5.5:
@@ -144,7 +135,6 @@ def evaluate_status_cards() -> list[dict]:
         "badge": hy_badge
     })
 
-    # 卡片 3：10Y - 2Y 殖利率利差
     if latest_10y2y >= 0.25:
         yc_status, yc_badge = "green", "正斜率正常"
     elif latest_10y2y >= 0:
@@ -159,7 +149,6 @@ def evaluate_status_cards() -> list[dict]:
         "badge": yc_badge
     })
 
-    # 卡片 4：核心 PCE 年增率（Fed 目標 2.0%）
     if latest_pce <= 2.3:
         pce_status, pce_badge = "green", "接近 2% 目標"
     elif latest_pce <= 3.0:
@@ -174,7 +163,6 @@ def evaluate_status_cards() -> list[dict]:
         "badge": pce_badge
     })
 
-    # 卡片 5：薩姆規則衰退指標（0.50 為衰退觸發線）
     if latest_sahm < 0.30:
         sahm_status, sahm_badge = "green", "就業穩健"
     elif latest_sahm < 0.50:
@@ -320,7 +308,6 @@ for rec_start, rec_end in recession_periods:
         col=1
     )
 
-# 虛擬圖例標示衰退期陰影
 fig.add_trace(
     go.Scatter(
         x=[None],
@@ -347,7 +334,12 @@ fig.update_layout(
     margin=dict(l=60, r=60, t=70, b=40)
 )
 
+# 計算預設顯示區間：最新交易日往回推 5 年
+default_end = df_daily.index.max()
+default_start = default_end - pd.DateOffset(years=5)
+
 fig.update_xaxes(
+    range=[default_start, default_end],  # 初載入預設聚焦最近 5 年
     rangeselector=dict(
         buttons=list([
             dict(count=1, label="1Y", step="year", stepmode="backward"),
