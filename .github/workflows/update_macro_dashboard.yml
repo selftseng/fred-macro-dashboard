@@ -2,9 +2,9 @@ name: Daily FRED Macro Dashboard Update
 
 on:
   schedule:
-    # 排程時間（UTC）：每日 UTC 22:30 執行（相當於台灣時間每日早上 06:30，美股收盤與 FRED 日頻數據更新後）
-    - cron: '30 22 * * 1-5'
-  # 允許在 GitHub 網頁介面的 Actions 分頁手動一鍵觸發測試
+    # 排程時間（UTC）：週一至週五 UTC 23:00 執行（相當於台灣時間週二至週六早上 07:00，涵蓋冬/夏令美股收盤與 FRED 日頻更新）
+    - cron: '0 23 * * 1-5'
+  # 允許在 GitHub 網頁介面的 Actions 分頁手動一鍵觸發
   workflow_dispatch:
 
 # 設定 GitHub Pages 官方部署所需的最低權限
@@ -13,7 +13,7 @@ permissions:
   pages: write
   id-token: write
 
-# 確保同一時間只有一個部署任務在執行
+# 確保同一時間只有一個部署任務在執行，避免快取與頁面衝突
 concurrency:
   group: "pages"
   cancel-in-progress: false
@@ -29,33 +29,47 @@ jobs:
       - name: 1. 檢出儲存庫程式碼 (Checkout)
         uses: actions/checkout@v4
 
-      - name: 2. 設定 Python 環境並快取 pip 套件
+      - name: 2. 設定 Python 3.11 並啟用 pip 套件快取
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
           cache: 'pip'
+          cache-dependency-path: 'requirements.txt'
 
       - name: 3. 安裝相依套件
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: 4. 執行 Python 腳本生成儀表板
+      - name: 4. 恢復 FRED 歷史數據 CSV 增量快取
+        uses: actions/cache@v4
+        with:
+          path: fred_raw_cache.csv
+          # 每次執行使用唯一 run_id 儲存更新後的 CSV，下次透過 restore-keys 讀取最新一版快取
+          key: fred-csv-cache-${{ github.run_id }}
+          restore-keys: |
+            fred-csv-cache-
+
+      - name: 5. 執行 Python 腳本生成儀表板與更新增量快取
         run: |
           mkdir -p public
           python generate_dashboard.py
-          # 複製為 index.html，讓 GitHub Pages 根目錄網址直接開啟儀表板
+          # 複製為 index.html 作為 GitHub Pages 根目錄首頁
           cp us_macro_dashboard.html public/index.html
           cp us_macro_dashboard.html public/us_macro_dashboard.html
+          # 一併發布最新歷史數據 CSV 至靜態網站，方便 Excel 或其他分析腳本透過固定網址直接讀取
+          if [ -f fred_raw_cache.csv ]; then
+            cp fred_raw_cache.csv public/fred_raw_cache.csv
+          fi
 
-      - name: 5. 設定 GitHub Pages 環境
+      - name: 6. 設定 GitHub Pages 環境
         uses: actions/configure-pages@v5
 
-      - name: 6. 上傳靜態網頁產物 (Artifact)
+      - name: 7. 上傳靜態網頁產物 (Artifact)
         uses: actions/upload-pages-artifact@v3
         with:
           path: './public'
 
-      - name: 7. 部署至 GitHub Pages
+      - name: 8. 部署至 GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
