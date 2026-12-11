@@ -11,7 +11,7 @@ from plotly.subplots import make_subplots
 FULL_START_DATE = "2007-01-01"
 END_DATE = datetime.today().strftime("%Y-%m-%d")
 CACHE_CSV_PATH = "fred_raw_cache.csv"
-INCREMENTAL_LOOKBACK_DAYS = 45  # 抓取最近 45 天增量（涵蓋 30 天並覆蓋月頻率數據更新與修正）
+INCREMENTAL_LOOKBACK_DAYS = 45
 
 SERIES_MAP = {
     # --- 面板 1 & 流動性拆解圖：流動性與大盤（日/週頻率）---
@@ -56,31 +56,24 @@ def fetch_fred_data_with_cache(
     cache_path: str = CACHE_CSV_PATH,
     lookback_days: int = INCREMENTAL_LOOKBACK_DAYS
 ) -> pd.DataFrame:
-    """
-    具備本地 CSV 快取與增量更新機制的 FRED 抓取函式：
-    - 若無快取檔：完整抓取 full_start ~ end 並建立快取
-    - 若已有快取檔：僅抓取最近 lookback_days 天的增量數據並合併覆蓋重疊區間
-    """
+    """具備本地 CSV 快取與增量更新機制的 FRED 抓取函式"""
     cached_df = pd.DataFrame()
     if os.path.exists(cache_path):
         try:
             cached_df = pd.read_csv(cache_path, index_col=0, parse_dates=True)
             cached_df.index.name = "DATE"
-            print(f"[快取載入] 已讀取本地快取 {cache_path}（共 {len(cached_df)} 筆，最新日期：{cached_df.index.max().strftime('%Y-%m-%d')}）")
+            print(f"[快取載入] 已讀取本地快取 {cache_path}（共 {len(cached_df)} 筆）")
         except Exception as e:
             print(f"[快取警告] 讀取快取失敗，將重新建立完整快取：{e}")
             cached_df = pd.DataFrame()
 
-    # 情況 A：無有效快取，執行首次完整下載
     if cached_df.empty:
         print(f"[完整抓取] 首次執行，下載 {full_start} 至 {end} 完整歷史資料...")
         merged_df = _download_series_batch(series_dict, full_start, end)
     else:
-        # 檢查是否有新增指標不在舊快取欄位中
         existing_series = {sid: col for sid, col in series_dict.items() if col in cached_df.columns}
         new_series = {sid: col for sid, col in series_dict.items() if col not in cached_df.columns}
 
-        # 計算增量抓取起始日期（快取最新日期往回推 lookback_days 天）
         last_cached_dt = cached_df.index.max()
         inc_start_dt = max(
             last_cached_dt - pd.Timedelta(days=lookback_days),
@@ -91,26 +84,20 @@ def fetch_fred_data_with_cache(
         print(f"[增量抓取] 僅向 FRED 請求最近 {lookback_days} 天增量區間（{inc_start_str} ~ {end}）...")
         inc_df = _download_series_batch(existing_series, inc_start_str, end)
 
-        # 若有新加入的指標，針對該新指標抓取完整歷史
         if new_series:
             print(f"[新指標補齊] 偵測到新增指標 {list(new_series.keys())}，補抓完整歷史...")
             new_cols_df = _download_series_batch(new_series, full_start, end)
             inc_df = inc_df.combine_first(new_cols_df)
 
-        # 合併快取與增量數據：優先採用新抓取的數值（覆蓋官方修正值），其餘沿用舊快取
         if not inc_df.empty:
             merged_df = inc_df.combine_first(cached_df)
         else:
-            print("[快取提示] 本次增量無新數據回傳，沿用本地快取資料。")
             merged_df = cached_df
 
-    # 依日期排序、去除重複索引並回寫更新本地 CSV 快取
     merged_df = merged_df.sort_index()
     merged_df = merged_df[~merged_df.index.duplicated(keep="last")]
     merged_df.index.name = "DATE"
     merged_df.to_csv(cache_path)
-    print(f"[快取更新] 已儲存最新快取至 {cache_path}（總筆數：{len(merged_df)}）")
-
     return merged_df
 
 def extract_recession_periods(usrec_series: pd.Series) -> list[tuple[pd.Timestamp, pd.Timestamp]]:
@@ -157,7 +144,7 @@ def add_series_extremes(
     max_ay: int = -22,
     min_ay: int = 22
 ):
-    """在指定子圖上標示時間序列的歷史最高與最低點（菱形標記 + 數字標籤）"""
+    """在指定子圖上標示時間序列的歷史最高與最低點"""
     s = series.dropna()
     if s.empty:
         return
@@ -227,7 +214,6 @@ def add_series_extremes(
         row=row, col=1, secondary_y=secondary_y
     )
 
-# 執行具備本地 CSV 增量快取的數據載入
 df = fetch_fred_data_with_cache(SERIES_MAP, FULL_START_DATE, END_DATE)
 
 # ==========================================
@@ -271,7 +257,7 @@ recession_periods = extract_recession_periods(df["US_Recession"])
 recession_periods = [(s, e) for s, e in recession_periods if e >= chart_start]
 
 # ==========================================
-# 3. 計算頂部風險燈號狀態邏輯（含 2007 至今歷史百分位數）
+# 3. 計算頂部風險燈號狀態邏輯
 # ==========================================
 latest_daily_date = df_daily.index[-1].strftime("%Y-%m-%d")
 latest_fed_b = df_daily["Fed_Assets_B"].iloc[-1]
@@ -311,7 +297,7 @@ rrp_4w_html = format_liq_impact_badge(latest_rrp_4w, is_net_positive_when_up=Fal
 net_4w_html = format_liq_impact_badge(latest_liq_4w, is_net_positive_when_up=True)
 
 def evaluate_status_cards() -> list[dict]:
-    """依據總經閾值判定各項指標燈號（green / yellow / red）"""
+    """依據總經閾值判定各項指標燈號"""
     cards = []
 
     if latest_liq_4w >= 50:
@@ -418,10 +404,10 @@ fig = make_subplots(
         [{"secondary_y": False}]
     ],
     subplot_titles=(
-        "<b>1. 資金流動性：美股淨流動性 (Fed Assets - TGA - ON RRP) vs. S&P 500</b>",
-        "<b>2. 信用與景氣循環：高收益債利差 (HY OAS) vs. 10Y–2Y 殖利率利差</b>",
-        "<b>3. 雙重使命追蹤：核心 PCE 年增率 (YoY %) vs. 美國失業率 (%)</b>",
-        "<b>4. 資產定價之錨：10Y 名目殖利率 (DGS10) vs. 10Y 實質利率 (DFII10)（色帶 = 10Y 通膨預期）</b>"
+        "<b>1. 資金流動性：美股淨流動性 vs. S&P 500</b>",
+        "<b>2. 信用與景氣循環：HY OAS 利差 vs. 10Y–2Y 利差</b>",
+        "<b>3. 雙重使命追蹤：核心 PCE 年增率 vs. 美國失業率</b>",
+        "<b>4. 資產定價之錨：10Y 名目 vs. 10Y 實質利率 (色帶=通膨預期)</b>"
     )
 )
 
@@ -592,6 +578,7 @@ fig.add_trace(
 )
 
 fig.update_layout(
+    autosize=True,
     height=1280,
     template="plotly_white",
     paper_bgcolor="rgba(0,0,0,0)",
@@ -600,15 +587,18 @@ fig.update_layout(
     legend=dict(
         orientation="h",
         yanchor="bottom",
-        y=1.015,
+        y=1.02,
         xanchor="left",
-        x=0.0
+        x=0.0,
+        font=dict(size=11)
     ),
-    margin=dict(l=60, r=60, t=75, b=40)
+    margin=dict(l=55, r=55, t=90, b=40)
 )
 
 default_end = df_daily.index.max()
 default_start = default_end - pd.DateOffset(years=5)
+default_start_str = default_start.strftime("%Y-%m-%d")
+default_end_str = default_end.strftime("%Y-%m-%d")
 
 fig.update_xaxes(
     range=[default_start, default_end],
@@ -620,8 +610,10 @@ fig.update_xaxes(
             dict(count=10, label="10Y", step="year", stepmode="backward"),
             dict(step="all", label="全部")
         ]),
-        x=0.76,
-        y=1.045
+        x=0.0,
+        y=1.015,
+        xanchor="left",
+        yanchor="bottom"
     ),
     row=1, col=1
 )
@@ -641,24 +633,24 @@ dual_axis_configs = [
 for r, l_title, l_color, r_title, r_color in dual_axis_configs:
     fig.update_yaxes(
         title_text=f"<b>{l_title}</b>",
-        title_font=dict(color=l_color, size=12),
-        tickfont=dict(color=l_color),
+        title_font=dict(color=l_color, size=11),
+        tickfont=dict(color=l_color, size=10),
         showgrid=True,
         gridcolor="rgba(148, 163, 184, 0.22)",
         row=r, col=1, secondary_y=False
     )
     fig.update_yaxes(
         title_text=f"<b>{r_title}</b>",
-        title_font=dict(color=r_color, size=12),
-        tickfont=dict(color=r_color),
+        title_font=dict(color=r_color, size=11),
+        tickfont=dict(color=r_color, size=10),
         showgrid=False,
         row=r, col=1, secondary_y=True
     )
 
 fig.update_yaxes(
     title_text="<b>10Y 殖利率 (%)</b>",
-    title_font=dict(color="#0d9488", size=12),
-    tickfont=dict(color="#0d9488"),
+    title_font=dict(color="#0d9488", size=11),
+    tickfont=dict(color="#0d9488", size=10),
     showgrid=True,
     gridcolor="rgba(148, 163, 184, 0.22)",
     row=4, col=1, secondary_y=False
@@ -733,6 +725,7 @@ for rec_start, rec_end in recession_periods:
     )
 
 fig_liq.update_layout(
+    autosize=True,
     height=420,
     template="plotly_white",
     paper_bgcolor="rgba(0,0,0,0)",
@@ -741,11 +734,12 @@ fig_liq.update_layout(
     legend=dict(
         orientation="h",
         yanchor="bottom",
-        y=1.02,
+        y=1.08,
         xanchor="left",
-        x=0.0
+        x=0.0,
+        font=dict(size=11)
     ),
-    margin=dict(l=60, r=60, t=55, b=40),
+    margin=dict(l=55, r=55, t=75, b=40),
     xaxis=dict(
         range=[default_start, default_end],
         rangeselector=dict(
@@ -756,8 +750,10 @@ fig_liq.update_layout(
                 dict(count=10, label="10Y", step="year", stepmode="backward"),
                 dict(step="all", label="全部")
             ]),
-            x=0.76,
-            y=1.12
+            x=0.0,
+            y=1.01,
+            xanchor="left",
+            yanchor="bottom"
         ),
         rangeslider=dict(visible=True, thickness=0.05),
         type="date"
@@ -766,8 +762,8 @@ fig_liq.update_layout(
 
 fig_liq.update_yaxes(
     title_text="<b>Fed 總資產 ($B)</b>",
-    title_font=dict(color="#2563eb", size=12),
-    tickfont=dict(color="#2563eb"),
+    title_font=dict(color="#2563eb", size=11),
+    tickfont=dict(color="#2563eb", size=10),
     showgrid=True,
     gridcolor="rgba(148, 163, 184, 0.22)",
     secondary_y=False
@@ -775,18 +771,19 @@ fig_liq.update_yaxes(
 
 fig_liq.update_yaxes(
     title_text="<b>TGA & ON RRP ($B)</b>",
-    title_font=dict(color="#059669", size=12),
-    tickfont=dict(color="#059669"),
+    title_font=dict(color="#059669", size=11),
+    tickfont=dict(color="#059669", size=10),
     showgrid=False,
     secondary_y=True
 )
 
 # ==========================================
-# 6. 組合完整 HTML 網頁（含一鍵匯出高解析 PNG 功能）
+# 6. 組合完整 HTML 網頁（含手機緊湊高度優化）
 # ==========================================
 plotly_config = {
     "responsive": True,
     "displaylogo": False,
+    "scrollZoom": False,
     "toImageButtonOptions": {
         "format": "png",
         "filename": f"fred_macro_charts_{latest_daily_date}",
@@ -798,6 +795,8 @@ plotly_div = fig.to_html(
     full_html=False,
     include_plotlyjs="cdn",
     div_id="macro-plotly-chart",
+    default_width="100%",
+    default_height="1280px",
     config=plotly_config
 )
 
@@ -805,9 +804,12 @@ liq_plotly_div = fig_liq.to_html(
     full_html=False,
     include_plotlyjs=False,
     div_id="liq-breakdown-chart",
+    default_width="100%",
+    default_height="420px",
     config={
         "responsive": True,
         "displaylogo": False,
+        "scrollZoom": False,
         "toImageButtonOptions": {
             "format": "png",
             "filename": f"fred_liquidity_breakdown_{latest_daily_date}",
@@ -835,7 +837,7 @@ full_html_template = f"""<!DOCTYPE html>
 <html lang="zh-Hant" data-theme="light">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0">
     <title>美國總體經濟與流動性監控儀表板 (FRED)</title>
     <script src="https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js"></script>
     <style>
@@ -894,6 +896,11 @@ full_html_template = f"""<!DOCTYPE html>
             margin: 0;
             padding: 0;
         }}
+        html, body {{
+            width: 100%;
+            overflow-x: hidden;
+            -webkit-overflow-scrolling: touch;
+        }}
         body {{
             font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans TC", sans-serif;
             background-color: var(--bg-page);
@@ -903,6 +910,7 @@ full_html_template = f"""<!DOCTYPE html>
             transition: background-color 0.2s ease, color 0.2s ease;
         }}
         .container {{
+            width: 100%;
             max-width: 1400px;
             margin: 0 auto;
         }}
@@ -968,16 +976,6 @@ full_html_template = f"""<!DOCTYPE html>
             gap: 14px;
             margin-bottom: 20px;
         }}
-        @media (max-width: 1024px) {{
-            .cards-grid {{
-                grid-template-columns: repeat(2, 1fr);
-            }}
-        }}
-        @media (max-width: 640px) {{
-            .cards-grid {{
-                grid-template-columns: 1fr;
-            }}
-        }}
         .card {{
             background: var(--bg-card);
             border: 1px solid var(--border-color);
@@ -1024,20 +1022,48 @@ full_html_template = f"""<!DOCTYPE html>
             color: var(--text-muted);
         }}
         .chart-wrapper {{
+            width: 100%;
+            min-height: 1150px;
             background: var(--bg-card);
             border: 1px solid var(--border-color);
             border-radius: 10px;
             padding: 12px;
             box-shadow: var(--shadow-card);
+            overflow: hidden;
             transition: background-color 0.2s ease, border-color 0.2s ease;
         }}
+        .chart-wrapper .plotly-graph-div,
+        .chart-wrapper .js-plotly-plot {{
+            width: 100% !important;
+        }}
+        @media (pointer: coarse), (max-width: 768px) {{
+            .chart-wrapper .js-plotly-plot .drag,
+            .chart-wrapper .js-plotly-plot .nsewdrag,
+            #liq-breakdown-chart .js-plotly-plot .drag,
+            #liq-breakdown-chart .js-plotly-plot .nsewdrag {{
+                touch-action: pan-y !important;
+            }}
+        }}
+        .touch-hint {{
+            display: none;
+            font-size: 0.74rem;
+            color: var(--text-muted);
+            padding: 2px 6px 4px 6px;
+        }}
+        @media (pointer: coarse), (max-width: 768px) {{
+            .touch-hint {{
+                display: block;
+            }}
+        }}
         details.fold-box {{
+            width: 100%;
             background: var(--bg-card);
             border: 1px solid var(--border-color);
             border-radius: 10px;
             margin-top: 18px;
             padding: 14px 18px;
             box-shadow: var(--shadow-card);
+            overflow: hidden;
             transition: background-color 0.2s ease, border-color 0.2s ease;
         }}
         details.fold-box summary {{
@@ -1109,11 +1135,6 @@ full_html_template = f"""<!DOCTYPE html>
             gap: 24px;
             font-size: 0.88rem;
         }}
-        @media (max-width: 860px) {{
-            .guide-content {{
-                grid-template-columns: 1fr;
-            }}
-        }}
         .guide-section h3 {{
             font-size: 0.95rem;
             font-weight: 700;
@@ -1148,6 +1169,51 @@ full_html_template = f"""<!DOCTYPE html>
             font-size: 0.78rem;
             color: var(--text-muted);
         }}
+
+        @media (max-width: 1024px) {{
+            .cards-grid {{
+                grid-template-columns: repeat(2, 1fr);
+            }}
+        }}
+        @media (max-width: 860px) {{
+            .guide-content {{
+                grid-template-columns: 1fr;
+            }}
+        }}
+        @media (max-width: 640px) {{
+            body {{
+                padding: 10px;
+            }}
+            .header-left h1 {{
+                font-size: 1.2rem;
+            }}
+            .header-left .meta {{
+                font-size: 0.75rem;
+            }}
+            .pill-btn {{
+                padding: 6px 11px;
+                font-size: 0.78rem;
+            }}
+            .cards-grid {{
+                grid-template-columns: 1fr;
+                gap: 8px;
+                margin-bottom: 14px;
+            }}
+            .card {{
+                padding: 10px 12px;
+            }}
+            .card-value {{
+                font-size: 1.4rem;
+            }}
+            /* 手機版緊湊高度：將外層容器最小高度由 1120px 調降為 820px */
+            .chart-wrapper {{
+                padding: 6px 4px;
+                min-height: 820px;
+            }}
+            details.fold-box {{
+                padding: 12px;
+            }}
+        }}
     </style>
 </head>
 <body>
@@ -1155,9 +1221,13 @@ full_html_template = f"""<!DOCTYPE html>
         <header>
             <div class="header-left">
                 <h1>美國總體經濟與流動性監控儀表板</h1>
-                <div class="meta">資料來源：St. Louis Fed (FRED) ｜ 最新日頻基準：{latest_daily_date} ｜ 頁面生成：{build_timestamp}</div>
+                <div class="meta">資料來源：St. Louis Fed (FRED) ｜ 最新日頻：{latest_daily_date} ｜ 生成：{build_timestamp}</div>
             </div>
             <div id="header-actions-bar" class="header-actions">
+                <button id="reset-zoom-btn" class="pill-btn" type="button" aria-label="重設時間區間為近 5 年">
+                    <span>🔄</span>
+                    <span>重設 5Y</span>
+                </button>
                 <button id="export-png-btn" class="pill-btn" type="button" aria-label="匯出目前畫面為高解析度 PNG 圖片">
                     <span>📸</span>
                     <span id="export-png-label">匯出高解析 PNG</span>
@@ -1178,6 +1248,7 @@ full_html_template = f"""<!DOCTYPE html>
         </section>
 
         <section class="chart-wrapper">
+            <div class="touch-hint">💡 觸控提示：單指可順暢上下滑動瀏覽頁面；輕點折線查看數值，使用上方 1Y/3Y/5Y 按鈕切換區間。</div>
             {plotly_div}
         </section>
 
@@ -1192,9 +1263,9 @@ full_html_template = f"""<!DOCTYPE html>
                 <span>− 財政部 TGA：<strong>${latest_tga_b:,.1f}B</strong> {tga_4w_html}</span>
                 <span>− 隔夜逆回購 ON RRP：<strong>${latest_rrp_b:,.1f}B</strong> {rrp_4w_html}</span>
                 <span>＝ 美股淨流動性：<strong>${latest_liq:,.1f}B</strong> {net_4w_html}</span>
-                <div class="liq-legend-note">＊括號內為近 4 週（20 個交易日）增減變動；綠色代表向市場釋放流動性（Fed 擴表，或 TGA / ON RRP 餘額下降），紅色代表抽離市場流動性。</div>
+                <div class="liq-legend-note">＊括號內為近 4 週（20 個交易日）增減變動；綠色代表向市場釋放流動性，紅色代表抽離市場流動性。</div>
             </div>
-            <div style="margin-top: 10px;">
+            <div style="margin-top: 10px; width: 100%; overflow: hidden;">
                 {liq_plotly_div}
             </div>
         </details>
@@ -1244,6 +1315,7 @@ full_html_template = f"""<!DOCTYPE html>
             const guideDetails = document.getElementById('guide-details');
             const guideToggleBadge = document.getElementById('guide-toggle-badge');
 
+            const resetZoomBtn = document.getElementById('reset-zoom-btn');
             const exportPngBtn = document.getElementById('export-png-btn');
             const exportPngLabel = document.getElementById('export-png-label');
 
@@ -1254,6 +1326,7 @@ full_html_template = f"""<!DOCTYPE html>
             const extremesLabel = document.getElementById('extremes-label');
             const htmlEl = document.documentElement;
 
+            const DEFAULT_5Y_RANGE = ['{default_start_str}', '{default_end_str}'];
             let showExtremes = true;
 
             const lightMainColors = ['#0284c7', '#ea580c', '#dc2626', '#16a34a', '#9333ea', '#d97706', '#0d9488', '#e11d48'];
@@ -1261,6 +1334,14 @@ full_html_template = f"""<!DOCTYPE html>
 
             const lightLiqColors = ['#2563eb', '#d97706', '#059669'];
             const darkLiqColors  = ['#60a5fa', '#fbbf24', '#34d399'];
+
+            function isTouchOrMobile() {{
+                return (
+                    window.innerWidth <= 768 ||
+                    'ontouchstart' in window ||
+                    navigator.maxTouchPoints > 0
+                );
+            }}
 
             if (exportPngBtn) {{
                 exportPngBtn.addEventListener('click', async function () {{
@@ -1437,7 +1518,12 @@ full_html_template = f"""<!DOCTYPE html>
                 {{}}
             );
 
-            function applyAllChartsTheme(isDark) {{
+            // ==========================================
+            // 3. 深色 / 淺色模式與手機緊湊高度自適應調整
+            // ==========================================
+            function applyResponsiveAndTheme(isDark) {{
+                const isMobile = window.innerWidth <= 640;
+                const touchMode = isTouchOrMobile();
                 const fontColor = isDark ? '#e2e8f0' : '#1e293b';
                 const gridColor = isDark ? 'rgba(148, 163, 184, 0.14)' : 'rgba(148, 163, 184, 0.24)';
                 const zeroLineColor = isDark ? 'rgba(148, 163, 184, 0.25)' : 'rgba(148, 163, 184, 0.35)';
@@ -1449,13 +1535,31 @@ full_html_template = f"""<!DOCTYPE html>
                 const sliderBg = isDark ? '#0f172a' : '#f8fafc';
                 const badgeBg = isDark ? 'rgba(15, 23, 42, 0.88)' : 'rgba(255, 255, 255, 0.85)';
 
+                // 手機版緊湊高度與留白參數（可依喜好微調 mainHeight，例如 780 ~ 900）
+                const mainHeight = isMobile ? 840 : 1280;
+                const liqHeight = isMobile ? 320 : 420;
+                const sideMargin = isMobile ? 36 : 55;
+                const topMarginMain = isMobile ? 105 : 90;
+                const topMarginLiq = isMobile ? 85 : 75;
+                const bottomMargin = isMobile ? 28 : 40;
+                const subTitleSize = isMobile ? 10.5 : 13;
+
+                const targetDragMode = touchMode ? false : 'zoom';
+
                 if (mainChartDiv && mainChartDiv.layout) {{
                     const palette = isDark ? darkMainColors : lightMainColors;
                     const breakevenFill = isDark ? 'rgba(45, 212, 191, 0.16)' : 'rgba(13, 148, 136, 0.14)';
 
                     const mainUpdate = {{
+                        'height': mainHeight,
+                        'dragmode': targetDragMode,
+                        'margin.l': sideMargin,
+                        'margin.r': sideMargin,
+                        'margin.t': topMarginMain,
+                        'margin.b': bottomMargin,
                         'font.color': fontColor,
                         'legend.font.color': fontColor,
+                        'legend.font.size': isMobile ? 9.5 : 11,
                         'hoverlabel.bgcolor': hoverBg,
                         'hoverlabel.bordercolor': hoverBorder,
                         'hoverlabel.font.color': fontColor,
@@ -1464,38 +1568,64 @@ full_html_template = f"""<!DOCTYPE html>
                         'xaxis.rangeselector.bgcolor': btnBg,
                         'xaxis.rangeselector.activecolor': btnActiveBg,
                         'xaxis.rangeselector.font.color': btnFontColor,
+                        'xaxis.rangeselector.font.size': isMobile ? 10 : 11,
                         'xaxis2.tickfont.color': fontColor,
                         'xaxis2.linecolor': zeroLineColor,
                         'xaxis3.tickfont.color': fontColor,
                         'xaxis3.linecolor': zeroLineColor,
                         'xaxis4.tickfont.color': fontColor,
+                        'xaxis4.tickfont.size': isMobile ? 9.5 : 11,
                         'xaxis4.linecolor': zeroLineColor,
+                        // 手機版隱藏底部大型 Range Slider，把垂直空間還給四個子圖
+                        'xaxis4.rangeslider.visible': !isMobile,
                         'xaxis4.rangeslider.bgcolor': sliderBg,
                         'xaxis4.rangeslider.bordercolor': zeroLineColor,
+
                         'yaxis.gridcolor': gridColor,
+                        'yaxis.title.text': isMobile ? '' : '<b>淨流動性 ($B)</b>',
                         'yaxis.title.font.color': palette[0],
                         'yaxis.tickfont.color': palette[0],
+                        'yaxis.tickfont.size': isMobile ? 9 : 10,
+
+                        'yaxis2.title.text': isMobile ? '' : '<b>S&P 500 指數</b>',
                         'yaxis2.title.font.color': palette[1],
                         'yaxis2.tickfont.color': palette[1],
+                        'yaxis2.tickfont.size': isMobile ? 9 : 10,
+
                         'yaxis3.gridcolor': gridColor,
+                        'yaxis3.title.text': isMobile ? '' : '<b>HY OAS 利差 (%)</b>',
                         'yaxis3.title.font.color': palette[2],
                         'yaxis3.tickfont.color': palette[2],
+                        'yaxis3.tickfont.size': isMobile ? 9 : 10,
+
+                        'yaxis4.title.text': isMobile ? '' : '<b>10Y–2Y 利差 (%)</b>',
                         'yaxis4.title.font.color': palette[3],
                         'yaxis4.tickfont.color': palette[3],
+                        'yaxis4.tickfont.size': isMobile ? 9 : 10,
+
                         'yaxis5.gridcolor': gridColor,
+                        'yaxis5.title.text': isMobile ? '' : '<b>核心 PCE YoY (%)</b>',
                         'yaxis5.title.font.color': palette[4],
                         'yaxis5.tickfont.color': palette[4],
+                        'yaxis5.tickfont.size': isMobile ? 9 : 10,
+
+                        'yaxis6.title.text': isMobile ? '' : '<b>失業率 (%)</b>',
                         'yaxis6.title.font.color': palette[5],
                         'yaxis6.tickfont.color': palette[5],
+                        'yaxis6.tickfont.size': isMobile ? 9 : 10,
+
                         'yaxis7.gridcolor': gridColor,
+                        'yaxis7.title.text': isMobile ? '' : '<b>10Y 殖利率 (%)</b>',
                         'yaxis7.title.font.color': palette[6],
-                        'yaxis7.tickfont.color': palette[6]
+                        'yaxis7.tickfont.color': palette[6],
+                        'yaxis7.tickfont.size': isMobile ? 9 : 10
                     }};
 
                     if (Array.isArray(mainChartDiv.layout.annotations)) {{
                         mainChartDiv.layout.annotations.forEach((ann, idx) => {{
                             if (!ann.showarrow) {{
                                 mainUpdate[`annotations[${{idx}}].font.color`] = fontColor;
+                                mainUpdate[`annotations[${{idx}}].font.size`] = subTitleSize;
                             }} else {{
                                 const seriesIdx = Math.floor((idx - 4) / 2);
                                 const c = palette[seriesIdx] || fontColor;
@@ -1503,7 +1633,7 @@ full_html_template = f"""<!DOCTYPE html>
                                 mainUpdate[`annotations[${{idx}}].bordercolor`] = c;
                                 mainUpdate[`annotations[${{idx}}].arrowcolor`] = c;
                                 mainUpdate[`annotations[${{idx}}].bgcolor`] = badgeBg;
-                                mainUpdate[`annotations[${{idx}}].visible`] = showExtremes;
+                                mainUpdate[`annotations[${{idx}}].visible`] = showExtremes && !isMobile;
                             }}
                         }});
                     }}
@@ -1517,14 +1647,23 @@ full_html_template = f"""<!DOCTYPE html>
 
                     mainUpdate['shapes[0].line.color'] = palette[3];
                     mainUpdate['shapes[1].line.color'] = palette[4];
-                    Plotly.relayout(mainChartDiv, mainUpdate);
+                    Plotly.relayout(mainChartDiv, mainUpdate).then(() => {{
+                        Plotly.Plots.resize(mainChartDiv);
+                    }});
                 }}
 
                 if (liqChartDiv && liqChartDiv.layout) {{
                     const liqPalette = isDark ? darkLiqColors : lightLiqColors;
                     const liqUpdate = {{
+                        'height': liqHeight,
+                        'dragmode': targetDragMode,
+                        'margin.l': sideMargin,
+                        'margin.r': sideMargin,
+                        'margin.t': topMarginLiq,
+                        'margin.b': bottomMargin,
                         'font.color': fontColor,
                         'legend.font.color': fontColor,
+                        'legend.font.size': isMobile ? 9.5 : 11,
                         'hoverlabel.bgcolor': hoverBg,
                         'hoverlabel.bordercolor': hoverBorder,
                         'hoverlabel.font.color': fontColor,
@@ -1533,13 +1672,18 @@ full_html_template = f"""<!DOCTYPE html>
                         'xaxis.rangeselector.bgcolor': btnBg,
                         'xaxis.rangeselector.activecolor': btnActiveBg,
                         'xaxis.rangeselector.font.color': btnFontColor,
+                        'xaxis.rangeslider.visible': !isMobile,
                         'xaxis.rangeslider.bgcolor': sliderBg,
                         'xaxis.rangeslider.bordercolor': zeroLineColor,
                         'yaxis.gridcolor': gridColor,
+                        'yaxis.title.text': isMobile ? '' : '<b>Fed 總資產 ($B)</b>',
                         'yaxis.title.font.color': liqPalette[0],
                         'yaxis.tickfont.color': liqPalette[0],
+                        'yaxis.tickfont.size': isMobile ? 9 : 10,
+                        'yaxis2.title.text': isMobile ? '' : '<b>TGA & ON RRP ($B)</b>',
                         'yaxis2.title.font.color': liqPalette[2],
-                        'yaxis2.tickfont.color': liqPalette[2]
+                        'yaxis2.tickfont.color': liqPalette[2],
+                        'yaxis2.tickfont.size': isMobile ? 9 : 10
                     }};
 
                     if (Array.isArray(liqChartDiv.layout.annotations)) {{
@@ -1550,7 +1694,7 @@ full_html_template = f"""<!DOCTYPE html>
                             liqUpdate[`annotations[${{idx}}].bordercolor`] = c;
                             liqUpdate[`annotations[${{idx}}].arrowcolor`] = c;
                             liqUpdate[`annotations[${{idx}}].bgcolor`] = badgeBg;
-                            liqUpdate[`annotations[${{idx}}].visible`] = showExtremes;
+                            liqUpdate[`annotations[${{idx}}].visible`] = showExtremes && !isMobile;
                         }});
                     }}
 
@@ -1563,6 +1707,25 @@ full_html_template = f"""<!DOCTYPE html>
                 }}
             }}
 
+            if (resetZoomBtn) {{
+                resetZoomBtn.addEventListener('click', function () {{
+                    if (mainChartDiv) {{
+                        Plotly.relayout(mainChartDiv, {{
+                            'xaxis.range': DEFAULT_5Y_RANGE,
+                            'xaxis.autorange': false
+                        }});
+                        if (scheduleMainAutoscale) scheduleMainAutoscale(DEFAULT_5Y_RANGE, 50);
+                    }}
+                    if (liqChartDiv && liqDetails && liqDetails.open) {{
+                        Plotly.relayout(liqChartDiv, {{
+                            'xaxis.range': DEFAULT_5Y_RANGE,
+                            'xaxis.autorange': false
+                        }});
+                        if (scheduleLiqAutoscale) scheduleLiqAutoscale(DEFAULT_5Y_RANGE, 50);
+                    }}
+                }});
+            }}
+
             function setTheme(themeName) {{
                 const isDark = themeName === 'dark';
                 htmlEl.setAttribute('data-theme', themeName);
@@ -1571,7 +1734,7 @@ full_html_template = f"""<!DOCTYPE html>
                 try {{
                     localStorage.setItem('macro-dashboard-theme', themeName);
                 }} catch (e) {{}}
-                applyAllChartsTheme(isDark);
+                applyResponsiveAndTheme(isDark);
             }}
 
             let initialTheme = 'light';
@@ -1600,7 +1763,7 @@ full_html_template = f"""<!DOCTYPE html>
                     showExtremes = !showExtremes;
                     extremesBtn.classList.toggle('active', showExtremes);
                     extremesLabel.textContent = showExtremes ? '極值標籤：開' : '極值標籤：關';
-                    applyAllChartsTheme(htmlEl.getAttribute('data-theme') === 'dark');
+                    applyResponsiveAndTheme(htmlEl.getAttribute('data-theme') === 'dark');
                 }});
             }}
 
@@ -1612,9 +1775,9 @@ full_html_template = f"""<!DOCTYPE html>
                     if (liqDetails.open && liqChartDiv) {{
                         setTimeout(() => {{
                             Plotly.Plots.resize(liqChartDiv);
-                            applyAllChartsTheme(htmlEl.getAttribute('data-theme') === 'dark');
+                            applyResponsiveAndTheme(htmlEl.getAttribute('data-theme') === 'dark');
                             if (scheduleLiqAutoscale) scheduleLiqAutoscale(null, 50);
-                        }}, 40);
+                        }}, 60);
                     }}
                 }});
             }}
@@ -1627,9 +1790,21 @@ full_html_template = f"""<!DOCTYPE html>
                 }});
             }}
 
+            let resizeTimer = null;
+            window.addEventListener('resize', function () {{
+                clearTimeout(resizeTimer);
+                resizeTimer = setTimeout(() => {{
+                    applyResponsiveAndTheme(htmlEl.getAttribute('data-theme') === 'dark');
+                }}, 180);
+            }});
+
             window.addEventListener('load', function () {{
-                applyAllChartsTheme(htmlEl.getAttribute('data-theme') === 'dark');
-                if (scheduleMainAutoscale) scheduleMainAutoscale(null, 150);
+                if (isTouchOrMobile()) {{
+                    const modebars = document.querySelectorAll('.modebar');
+                    modebars.forEach(mb => mb.style.display = 'none');
+                }}
+                applyResponsiveAndTheme(htmlEl.getAttribute('data-theme') === 'dark');
+                if (scheduleMainAutoscale) scheduleMainAutoscale(null, 200);
             }});
         }})();
     </script>
@@ -1641,4 +1816,4 @@ output_html = "us_macro_dashboard.html"
 with open(output_html, "w", encoding="utf-8") as f:
     f.write(full_html_template)
 
-print(f"\n[完成] 含本地 CSV 增量快取機制的總經儀表板已匯出至：{output_html}")
+print(f"\n[完成] 含手機緊湊高度優化的總經儀表板已匯出至：{output_html}")
